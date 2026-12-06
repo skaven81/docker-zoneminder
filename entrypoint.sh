@@ -1,20 +1,47 @@
 #!/bin/bash
+# Required environment: ZM_DB_ROOT_PASSWORD, ZM_DB_USER, ZM_DB_PASS (set via compose/.env)
+DB_HOST=mariadb
+for v in ZM_DB_ROOT_PASSWORD ZM_DB_USER ZM_DB_PASS; do
+    if [ -z "${!v}" ]; then echo "ERROR: $v is not set"; exit 1; fi
+done
+
+# Passwords are passed to the mysql client via MYSQL_PWD, never on the command line.
+rootsql() { MYSQL_PWD="$ZM_DB_ROOT_PASSWORD" mysql -u root -h "$DB_HOST" -P 3306 "$@"; }
 
 while true; do
     echo "Waiting for MySQL to start..."
-    mysql -u root -pflargle -h mariadb -P 3306 -e "SELECT 1;" >/dev/null 2>&1
-    if [ $? -eq 0 ]; then
+    if rootsql -e "SELECT 1;" >/dev/null 2>&1; then
         echo "Database connection successful."
         break
-    else
-        echo "Failed to connect to the database."
-        sleep 1
     fi
+    echo "Failed to connect to the database."
+    sleep 1
 done
 
-#echo "Updating database schema..."
-#mysql -h mariadb -P 3306 -u root -pflargle < /usr/share/zoneminder/db/zm_create.sql
-mysql -h mariadb -P 3306 -u root -pflargle -e "grant lock tables,alter,drop,select,insert,update,delete,create,index,alter routine,create routine, trigger,execute,references on zm.* to 'zmuser'@'%' identified by 'zmpass';"
+# Write DB credentials for ZoneMinder (not baked into the image)
+CREDS=/etc/zm/conf.d/99-db-credentials.conf
+umask 027
+{
+    echo "ZM_DB_USER=$ZM_DB_USER"
+    echo "ZM_DB_PASS=$ZM_DB_PASS"
+} > "$CREDS"
+chown root:www-data "$CREDS"
+chmod 640 "$CREDS"
+
+# Create/refresh the ZoneMinder DB user (IDENTIFIED BY is not allowed inside GRANT on newer MariaDB)
+esc() { printf '%s' "$1" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g"; }
+U=$(esc "$ZM_DB_USER"); P=$(esc "$ZM_DB_PASS")
+rootsql <<SQL
+CREATE DATABASE IF NOT EXISTS zm;
+CREATE USER IF NOT EXISTS '$U'@'%' IDENTIFIED BY '$P';
+ALTER USER '$U'@'%' IDENTIFIED BY '$P';
+GRANT LOCK TABLES,ALTER,DROP,SELECT,INSERT,UPDATE,DELETE,CREATE,INDEX,ALTER ROUTINE,CREATE ROUTINE,TRIGGER,EXECUTE,REFERENCES ON zm.* TO '$U'@'%';
+FLUSH PRIVILEGES;
+SQL
+
+echo "Updating database schema..."
+/usr/bin/zmupdate.pl --nointeractive
+/usr/bin/zmupdate.pl --nointeractive -f
 
 echo "Starting Apache"
 apachectl start
