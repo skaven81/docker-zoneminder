@@ -1,16 +1,19 @@
 #!/bin/bash
-# Required environment: ZM_DB_ROOT_PASSWORD, ZM_DB_USER, ZM_DB_PASS (set via compose/.env)
+# Required environment: ZM_DB_USER, ZM_DB_PASS (set via compose/.env).
+# This container deliberately has NO database root access. The zm database and its
+# user are created by the MariaDB container on first init (MARIADB_DATABASE/USER/
+# PASSWORD); to change the zm password, ALTER USER inside the MariaDB container.
 DB_HOST=mariadb
-for v in ZM_DB_ROOT_PASSWORD ZM_DB_USER ZM_DB_PASS; do
+for v in ZM_DB_USER ZM_DB_PASS; do
     if [ -z "${!v}" ]; then echo "ERROR: $v is not set"; exit 1; fi
 done
 
 # Passwords are passed to the mysql client via MYSQL_PWD, never on the command line.
-rootsql() { MYSQL_PWD="$ZM_DB_ROOT_PASSWORD" mysql -u root -h "$DB_HOST" -P 3306 "$@"; }
+zmsql() { MYSQL_PWD="$ZM_DB_PASS" mysql -u "$ZM_DB_USER" -h "$DB_HOST" -P 3306 "$@"; }
 
 while true; do
     echo "Waiting for MySQL to start..."
-    if rootsql -e "SELECT 1;" >/dev/null 2>&1; then
+    if zmsql -e "SELECT 1;" >/dev/null 2>&1; then
         echo "Database connection successful."
         break
     fi
@@ -28,16 +31,12 @@ umask 027
 chown root:www-data "$CREDS"
 chmod 640 "$CREDS"
 
-# Create/refresh the ZoneMinder DB user (IDENTIFIED BY is not allowed inside GRANT on newer MariaDB)
-esc() { printf '%s' "$1" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g"; }
-U=$(esc "$ZM_DB_USER"); P=$(esc "$ZM_DB_PASS")
-rootsql <<SQL
-CREATE DATABASE IF NOT EXISTS zm;
-CREATE USER IF NOT EXISTS '$U'@'%' IDENTIFIED BY '$P';
-ALTER USER '$U'@'%' IDENTIFIED BY '$P';
-GRANT LOCK TABLES,ALTER,DROP,SELECT,INSERT,UPDATE,DELETE,CREATE,INDEX,ALTER ROUTINE,CREATE ROUTINE,TRIGGER,EXECUTE,REFERENCES ON zm.* TO '$U'@'%';
-FLUSH PRIVILEGES;
-SQL
+# Fresh (empty) database: load the initial schema. zm_create.sql's CREATE DATABASE
+# needs global privileges, so strip it; the zm database already exists.
+if ! zmsql -N -e "SELECT 1 FROM zm.Config LIMIT 1" >/dev/null 2>&1; then
+    echo "No ZoneMinder schema found; loading zm_create.sql"
+    sed '/^CREATE DATABASE/d' /usr/share/zoneminder/db/zm_create.sql | zmsql zm
+fi
 
 echo "Updating database schema..."
 /usr/bin/zmupdate.pl --nointeractive

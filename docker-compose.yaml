@@ -4,7 +4,7 @@ services:
     pull_policy: always
     restart: always
     environment:
-      MARIADB_ROOT_PASSWORD: flargle
+      MARIADB_ROOT_PASSWORD: ${ZM_DB_ROOT_PASSWORD:-change-me}
     expose:
     - "3306"
   zoneminder:
