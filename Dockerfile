@@ -1,3 +1,6 @@
+# Dual-arch image (x86 + ARM64). Build with:
+#   docker buildx build --pull --platform linux/amd64,linux/arm64 -t skaven/zoneminder:TAG .
+# The iconnor PPA publishes this ZoneMinder version for both architectures.
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get -y -q install software-properties-common tini xtail
